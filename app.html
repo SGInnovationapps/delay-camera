@@ -1,0 +1,693 @@
+<title>遅延カメラ</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=Noto+Sans+JP:wght@400;500;700&display=swap">
+<style>
+/* 体育館の暗所で見るカメラ画面。ダーク固定。上部=状態、中央=映像、下部=操作 */
+:root {
+  --bg: #0B0D10; --panel: #0F1215; --panel2: #1E2329; --line: #3A414A;
+  --fg: #F2F4F7; --muted: #A7B0BC; --dim: #8A939E;
+  --amber: #FFB547; --on-amber: #1A1300; --live: #5CC8FF; --on-live: #04202E; --rec: #FF6B6B;
+  --font: 'Inter', 'Noto Sans JP', system-ui, -apple-system, 'Hiragino Sans', sans-serif;
+  color-scheme: dark;
+}
+html { height: 100%; box-sizing: border-box; }
+*, *::before, *::after { box-sizing: inherit; }
+body { height: 100%; margin: 0; background: var(--bg); color: var(--fg); font-family: var(--font); overflow: hidden;
+  -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+button { font-family: inherit; color: inherit; cursor: pointer; }
+button:focus-visible, input:focus-visible, label:focus-within { outline: 3px solid var(--live); outline-offset: 2px; }
+#app { height: 100%; display: flex; flex-direction: column; }
+.gutter { padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+
+/* top bar */
+.top { display: flex; align-items: center; justify-content: space-between; gap: 10px 16px; flex-wrap: wrap; padding-block: 10px; background: var(--panel); }
+.status { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.pill { padding: 6px 12px; border-radius: 8px; font-size: 15px; font-weight: 800; white-space: nowrap; background: var(--amber); color: var(--on-amber); }
+.is-review .pill { background: var(--fg); color: var(--bg); }
+.big { font-size: 36px; font-weight: 800; letter-spacing: -0.5px; color: var(--amber); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.big small { font-size: 18px; font-weight: 700; margin-left: 3px; }
+.is-review .big { color: var(--fg); }
+.rec { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--muted); white-space: nowrap; }
+.rec i { width: 10px; height: 10px; border-radius: 50%; background: var(--rec); }
+.tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.seg { display: flex; padding: 4px; border-radius: 12px; background: var(--panel2); }
+.seg button { min-height: 44px; padding: 0 14px; border: 0; border-radius: 9px; background: transparent; color: #DDE2E8; font-size: 15px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
+.seg button[aria-pressed="true"] { background: var(--fg); color: var(--bg); font-weight: 800; }
+.ghost { min-height: 48px; min-width: 48px; padding: 0 14px; border: 1px solid var(--line); border-radius: 12px; background: transparent; font-size: 15px; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+.ghost svg, .seg svg { flex-shrink: 0; }
+
+/* stage */
+#stage { flex: 1; position: relative; min-height: 0; background: #000; overflow: hidden; touch-action: none; }
+#outBox { position: absolute; inset: 0; }
+#out { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+#liveBox { position: absolute; top: 12px; right: max(12px, env(safe-area-inset-right, 0px)); width: min(28%, 320px); aspect-ratio: 16 / 9; border: 3px solid var(--live); border-radius: 12px; overflow: hidden; background: #000; z-index: 2; box-shadow: 0 6px 20px rgba(0,0,0,.5); }
+#live { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.mode-split #liveBox { top: 0; right: auto; left: 0; bottom: 0; width: calc(50% - 2px); aspect-ratio: auto; border-radius: 0; border: 0; box-shadow: inset 0 0 0 3px var(--live); }
+.mode-split #live { object-fit: contain; }
+.mode-split #outBox { left: calc(50% + 2px); }
+.mode-split #outBox::after { content: ""; position: absolute; inset: 0; box-shadow: inset 0 0 0 3px var(--amber); pointer-events: none; z-index: 2; }
+.is-review.mode-split #outBox::after { box-shadow: inset 0 0 0 3px var(--fg); }
+.tag { position: absolute; top: 8px; left: 8px; padding: 3px 10px; border-radius: 6px; font-size: 13px; font-weight: 800; letter-spacing: .5px; z-index: 3; }
+.tag.live { background: var(--live); color: var(--on-live); }
+.tag.delay { background: var(--amber); color: var(--on-amber); display: none; }
+.mode-split .tag.delay { display: block; }
+.is-review .tag.delay { background: var(--fg); color: var(--bg); }
+#note { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 24px; font-size: 18px; color: var(--muted); pointer-events: none; }
+#hint { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); padding: 8px 16px; border-radius: 999px; background: rgba(10,12,15,.65); color: #D5DBE1; font-size: 14px; white-space: nowrap; pointer-events: none; transition: opacity .6s; }
+#hint.gone { opacity: 0; }
+.swipe { position: absolute; top: 50%; transform: translateY(-50%); display: none; flex-direction: column; align-items: center; gap: 4px; color: rgba(242,244,247,.7); font-size: 12px; text-align: center; pointer-events: none; z-index: 1; }
+.swipe.l { left: 10px; } .swipe.r { right: 10px; }
+.is-review.mode-full .swipe { display: flex; }
+
+/* bottom bars */
+.bottom { padding-block: 14px; background: var(--panel); display: flex; align-items: center; gap: 14px 24px; flex-wrap: wrap; }
+.label { font-size: 13px; color: var(--muted); }
+.presets { display: flex; flex-direction: column; gap: 6px; }
+.presets div { display: flex; gap: 8px; flex-wrap: wrap; }
+.chip { width: 62px; height: 52px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel2); font-size: 17px; font-weight: 700; }
+.chip[aria-pressed="true"] { background: var(--amber); color: var(--on-amber); border-color: var(--amber); font-weight: 800; }
+.slider { flex: 1 1 280px; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.slider .row { display: flex; justify-content: space-between; font-size: 13px; color: var(--muted); }
+.slider .row output { color: var(--amber); font-weight: 700; font-variant-numeric: tabular-nums; }
+.scale { display: flex; justify-content: space-between; font-size: 12px; color: var(--dim); }
+input[type=range] { -webkit-appearance: none; appearance: none; width: 100%; height: 8px; border-radius: 4px; outline: none; margin: 10px 0; background: var(--line); }
+input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 32px; height: 32px; border-radius: 50%; background: #fff; border: 4px solid var(--amber); box-shadow: 0 2px 6px rgba(0,0,0,.5); }
+input[type=range]::-moz-range-thumb { width: 24px; height: 24px; border-radius: 50%; background: #fff; border: 4px solid var(--amber); }
+.round { width: 72px; height: 72px; border: 0; border-radius: 50%; background: var(--fg); color: var(--bg); display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.round.sm { width: 60px; height: 60px; background: var(--panel2); color: var(--fg); border: 1px solid var(--line); }
+.primary { min-height: 60px; padding: 0 20px; border: 0; border-radius: 14px; background: var(--amber); color: var(--on-amber); font-size: 17px; font-weight: 800; display: inline-flex; align-items: center; gap: 8px; }
+#reviewBar { flex-direction: column; align-items: stretch; }
+.seekWrap { display: flex; flex-direction: column; gap: 6px; padding-top: 16px; }
+#seek { position: relative; height: 40px; touch-action: none; cursor: pointer; }
+#seek .track { position: absolute; left: 0; right: 0; top: 16px; height: 8px; border-radius: 4px; background: var(--line); }
+#seek .fill { position: absolute; left: 0; top: 16px; height: 8px; border-radius: 4px; background: var(--fg); }
+#seek .mark { position: absolute; top: 6px; width: 4px; height: 28px; margin-left: -2px; border-radius: 2px; background: var(--amber); }
+#seek .mark span { position: absolute; bottom: 30px; left: 50%; transform: translateX(-50%); font-size: 12px; font-weight: 700; color: var(--amber); white-space: nowrap; }
+#seek .thumb { position: absolute; top: 4px; width: 32px; height: 32px; margin-left: -16px; border-radius: 50%; background: #fff; box-shadow: 0 2px 8px rgba(0,0,0,.6); }
+.controls { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
+.transport { display: flex; align-items: center; gap: 14px; }
+.speed .seg button { width: 72px; justify-content: center; min-height: 50px; font-size: 17px; }
+
+/* overlays */
+.overlay { position: fixed; inset: 0; z-index: 20; display: flex; align-items: center; justify-content: center; padding: 24px max(16px, env(safe-area-inset-right, 0px)) 24px max(16px, env(safe-area-inset-left, 0px)); background: rgba(5,6,8,.72); overflow-y: auto; }
+.card { width: min(760px, 100%); max-height: 100%; overflow-y: auto; padding: 26px; border-radius: 22px; background: #15191E; border: 1px solid #2B3138; display: flex; flex-direction: column; gap: 20px; }
+.card h1, .card h2 { margin: 0; text-wrap: balance; }
+.card h1 { font-size: 26px; } .card h2 { font-size: 16px; }
+.card p { margin: 0; color: var(--muted); line-height: 1.6; font-size: 15px; }
+.row2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }
+.box { padding: 16px 18px; border-radius: 16px; background: #1C2127; display: flex; flex-direction: column; gap: 10px; }
+.box .seg button { flex: 1; justify-content: center; }
+.switchRow { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.switchRow span small { display: block; font-size: 13px; color: var(--muted); margin-top: 3px; font-weight: 400; }
+.switch { width: 64px; height: 38px; border: 0; border-radius: 19px; background: var(--line); position: relative; padding: 0; flex-shrink: 0; }
+.switch::after { content: ""; position: absolute; top: 4px; left: 4px; width: 30px; height: 30px; border-radius: 50%; background: #C9D0D8; transition: left .15s; }
+.switch[aria-checked="true"] { background: var(--amber); }
+.switch[aria-checked="true"]::after { left: 30px; background: var(--on-amber); }
+.startBtns { display: flex; gap: 12px; flex-wrap: wrap; }
+.fileBtn { position: relative; overflow: hidden; }
+.fileBtn input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+.err { padding: 12px 14px; border-radius: 12px; background: #3A1D1D; color: #FFD3D3; font-size: 14px; line-height: 1.6; }
+#toast { position: fixed; left: 50%; top: 84px; transform: translateX(-50%); z-index: 30; padding: 10px 18px; border-radius: 12px; background: var(--fg); color: var(--bg); font-size: 15px; font-weight: 600; max-width: calc(100% - 32px); }
+#dim { position: fixed; inset: 0; background: #000; opacity: .38; pointer-events: none; z-index: 15; }
+.close { width: 48px; height: 48px; border: 0; border-radius: 50%; background: #242A31; display: inline-flex; align-items: center; justify-content: center; }
+.hd { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+@media (max-width: 700px) {
+  .big { font-size: 28px; } .rec { display: none; } .chip { width: 52px; height: 48px; font-size: 15px; }
+  .round { width: 60px; height: 60px; } .ghost .txt { display: none; } .speed .seg button { width: 60px; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+
+<div id="app" class="mode-full">
+  <header class="top gutter">
+    <div class="status">
+      <span class="pill" id="pill">遅延</span>
+      <span class="big" id="big">10<small>秒</small></span>
+    </div>
+    <div class="rec" id="rec"><i></i><span id="recText">停止中</span></div>
+    <div class="tools">
+      <div class="seg" role="group" aria-label="画面レイアウト">
+        <button type="button" id="lyFull" aria-pressed="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><rect x="13" y="7" width="6" height="4" rx="1"/></svg>全画面</button>
+        <button type="button" id="lySplit" aria-pressed="false"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M12 5v14"/></svg>2画面</button>
+      </div>
+      <button type="button" class="ghost" id="qualityBtn">1080p · 60fps</button>
+      <button type="button" class="ghost" id="flipBtn" aria-label="前後カメラの切替"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 9a8 8 0 0 1 14-3l2 2M20 15a8 8 0 0 1-14 3l-2-2"/><path d="M20 4v4h-4M4 20v-4h4"/></svg></button>
+      <button type="button" class="ghost" id="settingsBtn" aria-label="設定"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/></svg></button>
+    </div>
+  </header>
+
+  <main id="stage" aria-label="映像。タップで一時停止、一時停止中は左右スワイプでコマ送り">
+    <div id="outBox">
+      <canvas id="out"></canvas>
+      <span class="tag delay" id="delayTag">遅延 10秒</span>
+      <div id="note"></div>
+      <div class="swipe l"><svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>スワイプで<br>コマ戻し</div>
+      <div class="swipe r"><svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>スワイプで<br>コマ送り</div>
+      <div id="hint">画面タップで一時停止</div>
+    </div>
+    <div id="liveBox">
+      <video id="live" playsinline muted autoplay></video>
+      <span class="tag live">LIVE</span>
+    </div>
+  </main>
+
+  <footer class="bottom gutter" id="liveBar">
+    <div class="presets">
+      <span class="label">プリセット</span>
+      <div id="presets">
+        <button type="button" class="chip" data-d="5" aria-pressed="false">5秒</button>
+        <button type="button" class="chip" data-d="10" aria-pressed="true">10秒</button>
+        <button type="button" class="chip" data-d="15" aria-pressed="false">15秒</button>
+        <button type="button" class="chip" data-d="20" aria-pressed="false">20秒</button>
+        <button type="button" class="chip" data-d="30" aria-pressed="false">30秒</button>
+      </div>
+    </div>
+    <div class="slider">
+      <div class="row"><label for="delay">遅延時間(1秒単位)</label><output id="delayOut" for="delay">10秒</output></div>
+      <input id="delay" type="range" min="0" max="60" step="1" value="10">
+      <div class="scale"><span>0</span><span>15</span><span>30</span><span>45</span><span>60秒</span></div>
+    </div>
+    <button type="button" class="round" id="pauseBtn" aria-label="一時停止"><svg width="30" height="30" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg></button>
+  </footer>
+
+  <footer class="bottom gutter" id="reviewBar" hidden>
+    <div class="seekWrap">
+      <div id="seek" role="slider" tabindex="0" aria-label="再生位置" aria-valuemin="-60" aria-valuemax="0" aria-valuenow="0">
+        <div class="track"></div><div class="fill" id="seekFill"></div>
+        <div class="mark" id="seekMark"><span id="seekMarkTxt">遅延ライブ位置</span></div>
+        <div class="thumb" id="seekThumb"></div>
+      </div>
+      <div class="scale"><span id="seekStart">−60秒</span><span>今</span></div>
+    </div>
+    <div class="controls">
+      <div class="speed"><div class="seg" role="group" aria-label="再生速度" id="speeds">
+        <button type="button" data-s="0.25" aria-pressed="false">0.25×</button>
+        <button type="button" data-s="0.5" aria-pressed="false">0.5×</button>
+        <button type="button" data-s="1" aria-pressed="true">1.0×</button>
+      </div></div>
+      <div class="transport">
+        <button type="button" class="round sm" id="backBtn" aria-label="コマ戻し"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 5v14"/><path d="M18 6l-8 6 8 6z" fill="currentColor"/></svg></button>
+        <button type="button" class="round" id="playBtn" aria-label="再生"></button>
+        <button type="button" class="round sm" id="fwdBtn" aria-label="コマ送り"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M18 5v14"/><path d="M6 6l8 6-8 6z" fill="currentColor"/></svg></button>
+      </div>
+      <button type="button" class="primary" id="liveBtn"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M5 12h12"/><path d="M13 6l6 6-6 6"/></svg>遅延ライブに戻る</button>
+    </div>
+  </footer>
+</div>
+
+<div class="overlay" id="start">
+  <div class="card">
+    <h1>遅延カメラ</h1>
+    <p>直近60秒の映像を端末の中だけに保持し、設定した秒数だけ遅らせて映します。映像はどこにも送信されません。iPadは三脚などで器具の横に固定して使ってください。</p>
+    <div class="startBtns">
+      <button type="button" class="primary" id="startCam"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M3 8a2 2 0 0 1 2-2h2l2-2h6l2 2h2a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><circle cx="12" cy="13" r="4"/></svg>カメラを開始</button>
+      <label class="ghost fileBtn" style="min-height:60px;font-size:16px">動画ファイルで試す<input type="file" id="fileIn" accept="video/*"></label>
+    </div>
+    <div class="err" id="startErr" hidden></div>
+    <p style="font-size:13px">対応:iPadOS 16.4以降のSafari、AndroidのChrome、パソコンのChrome/Edge。カメラはHTTPSで公開したページでのみ使えます。</p>
+  </div>
+</div>
+
+<div class="overlay" id="sheet" hidden role="dialog" aria-modal="true" aria-labelledby="sheetTitle">
+  <div class="card">
+    <div class="hd"><h1 id="sheetTitle">撮影設定</h1>
+      <button type="button" class="close" id="sheetClose" aria-label="閉じる"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+    <div class="row2">
+      <div class="box"><h2>解像度</h2><div class="seg" role="group" aria-label="解像度" id="resSeg">
+        <button type="button" data-v="720">720p</button><button type="button" data-v="1080">1080p</button></div></div>
+      <div class="box"><h2>フレームレート</h2><div class="seg" role="group" aria-label="フレームレート" id="fpsSeg">
+        <button type="button" data-v="30">30fps</button><button type="button" data-v="60">60fps</button></div></div>
+      <div class="box"><h2>カメラ</h2><div class="seg" role="group" aria-label="カメラ" id="camSeg">
+        <button type="button" data-v="environment">背面</button><button type="button" data-v="user">前面</button></div></div>
+    </div>
+    <div class="box">
+      <div class="switchRow"><span><strong>画質の自動調整</strong><small>処理が追いつかないとき60fpsから30fpsに下げます</small></span>
+        <button type="button" class="switch" role="switch" id="autoSw" aria-checked="true" aria-label="画質の自動調整"></button></div>
+      <div class="switchRow"><span><strong>省電力モード</strong><small>30fps固定・画面を暗くします(長時間・高温時向け)</small></span>
+        <button type="button" class="switch" role="switch" id="powerSw" aria-checked="false" aria-label="省電力モード"></button></div>
+    </div>
+    <p id="bufInfo" style="font-size:13px">直近60秒を保持し、古い映像から自動で破棄します。</p>
+    <p style="font-size:13px">キーボード操作:Space 一時停止/再生、← → コマ送り、L 遅延ライブに戻る</p>
+  </div>
+</div>
+
+<div id="toast" hidden></div>
+<div id="dim" hidden></div>
+
+<script>
+(() => {
+'use strict';
+const $ = (s) => document.querySelector(s);
+const app = $('#app'), video = $('#live'), canvas = $('#out'), ctx = canvas.getContext('2d');
+const store = {
+  get(k, d) { try { const v = localStorage.getItem('dcam.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem('dcam.' + k, JSON.stringify(v)); } catch (e) {} },
+};
+const S = {
+  delay: store.get('delay', 10), layout: store.get('layout', 'full'), res: store.get('res', 1080), fps: store.get('fps', 60),
+  autoAdjust: store.get('autoAdjust', true), powerSave: store.get('powerSave', false), facing: store.get('facing', 'environment'),
+  mode: 'live', playing: true, speed: 1, reviewT: 0, running: false, source: null, fileUrl: null,
+};
+const BUFFER_US = 60e6;
+const nowUs = () => performance.now() * 1000;
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const effFps = () => (S.powerSave ? 30 : S.fps);
+
+/* ---------- ring buffer of encoded chunks ---------- */
+const buf = {
+  chunks: [], cfgs: new Map(), bytes: 0,
+  clear() { this.chunks = []; this.cfgs = new Map(); this.bytes = 0; },
+  push(c) { this.chunks.push(c); this.bytes += c.data.byteLength; if (c.type === 'key') this.prune(); },
+  prune() {
+    const ch = this.chunks; if (!ch.length) return;
+    const cutoff = ch[ch.length - 1].ts - BUFFER_US; let cut = 0;
+    for (let i = 0; i < ch.length && ch[i].ts <= cutoff; i++) if (ch[i].type === 'key') cut = i;
+    if (cut > 0) { for (let i = 0; i < cut; i++) this.bytes -= ch[i].data.byteLength; ch.splice(0, cut); }
+  },
+  get start() { return this.chunks.length ? this.chunks[0].ts : 0; },
+  get end() { return this.chunks.length ? this.chunks[this.chunks.length - 1].ts : 0; },
+  firstAtOrAfter(ts) { const ch = this.chunks; let lo = 0, hi = ch.length; while (lo < hi) { const m = (lo + hi) >> 1; if (ch[m].ts < ts) lo = m + 1; else hi = m; } return lo; },
+  keyAtOrBefore(ts) {
+    const ch = this.chunks; let i = this.firstAtOrAfter(ts + 1) - 1;
+    for (; i >= 0; i--) if (ch[i].type === 'key') return i;
+    for (i = 0; i < ch.length; i++) if (ch[i].type === 'key') return i;
+    return -1;
+  },
+};
+
+/* ---------- recorder: camera frames -> VideoEncoder -> buffer ---------- */
+const scaleCanvas = document.createElement('canvas');
+const scaleCtx = scaleCanvas.getContext('2d');
+const rec = {
+  enc: null, gen: 0, cfgId: 0, w: 0, h: 0, codec: '', frameUs: 1e6 / 30, lastTs: 0, lastKey: 0,
+  drops: 0, total: 0, viaCanvas: false, restarting: false, handle: null, timer: null,
+  async pickConfig(w, h, fps) {
+    const bitrate = h >= 1000 || w >= 1900 ? 8e6 : 4e6;
+    const codecs = ['avc1.640028', 'avc1.4d0028', 'avc1.42e028', 'avc1.42e01f', 'vp8'];
+    for (const realtime of [true, false]) {
+      for (const codec of codecs) {
+        const cfg = { codec, width: w, height: h, bitrate, framerate: fps };
+        if (realtime) cfg.latencyMode = 'realtime';
+        if (codec.startsWith('avc')) cfg.avc = { format: 'avc' };
+        try {
+          const e = await VideoEncoder.isConfigSupported(cfg); if (!e.supported) continue;
+          const d = await VideoDecoder.isConfigSupported({ codec, codedWidth: w, codedHeight: h }); if (!d.supported) continue;
+          return cfg;
+        } catch (err) {}
+      }
+    }
+    return null;
+  },
+  async start() {
+    this.stop();
+    const gen = this.gen;
+    const w = video.videoWidth & ~1, h = video.videoHeight & ~1;
+    if (!w || !h) throw new Error('映像のサイズを取得できませんでした');
+    const fps = effFps();
+    const cfg = await this.pickConfig(w, h, fps);
+    if (gen !== this.gen) return;
+    if (!cfg) throw new Error('この端末では映像の圧縮形式(H.264/VP8)を使えません');
+    Object.assign(this, { w, h, codec: cfg.codec, frameUs: 1e6 / fps, lastTs: 0, lastKey: 0, drops: 0, total: 0, viaCanvas: false });
+    scaleCanvas.width = w; scaleCanvas.height = h;
+    this.enc = new VideoEncoder({ output: (c, m) => this.onOut(c, m), error: (e) => onEncError(e) });
+    this.enc.configure(cfg);
+    const tick = () => { if (gen !== this.gen) return; this.capture(); this.schedule(tick); };
+    this.schedule(tick);
+  },
+  schedule(fn) {
+    if ('requestVideoFrameCallback' in HTMLVideoElement.prototype) this.handle = video.requestVideoFrameCallback(fn);
+    else this.timer = setTimeout(fn, Math.max(4, this.frameUs / 2000));
+  },
+  stop() {
+    this.gen++;
+    if (this.handle != null && video.cancelVideoFrameCallback) video.cancelVideoFrameCallback(this.handle);
+    clearTimeout(this.timer); this.handle = null;
+    if (this.enc && this.enc.state !== 'closed') { try { this.enc.close(); } catch (e) {} }
+    this.enc = null;
+  },
+  onOut(chunk, meta) {
+    if (meta && meta.decoderConfig) { this.cfgId++; buf.cfgs.set(this.cfgId, meta.decoderConfig); }
+    if (!buf.cfgs.has(this.cfgId)) buf.cfgs.set(this.cfgId, { codec: this.codec, codedWidth: this.w, codedHeight: this.h });
+    const data = new Uint8Array(chunk.byteLength); chunk.copyTo(data);
+    buf.push({ ts: chunk.timestamp, type: chunk.type, data, cfg: this.cfgId });
+  },
+  capture() {
+    const enc = this.enc; if (!enc || enc.state !== 'configured' || video.readyState < 2) return;
+    const vw = video.videoWidth & ~1, vh = video.videoHeight & ~1;
+    if (vw && vh && (vw !== this.w || vh !== this.h)) { // 端末の回転などでサイズが変わった
+      if (!this.restarting) { this.restarting = true; this.start().catch(fatal).finally(() => { this.restarting = false; }); }
+      return;
+    }
+    const ts = Math.round(nowUs());
+    if (ts - this.lastTs < this.frameUs * 0.75) return;
+    this.total++;
+    if (enc.encodeQueueSize > 2) { this.drops++; return; }
+    let frame = null;
+    try {
+      if (!this.viaCanvas && video.videoWidth === this.w && video.videoHeight === this.h) {
+        try { frame = new VideoFrame(video, { timestamp: ts }); } catch (e) { this.viaCanvas = true; }
+      }
+      if (!frame) { scaleCtx.drawImage(video, 0, 0, this.w, this.h); frame = new VideoFrame(scaleCanvas, { timestamp: ts }); }
+      const key = this.lastKey === 0 || ts - this.lastKey >= 1e6;
+      enc.encode(frame, { keyFrame: key });
+      if (key) this.lastKey = ts;
+      this.lastTs = ts;
+    } catch (e) { console.warn(e); }
+    finally { if (frame) frame.close(); }
+  },
+};
+
+/* ---------- player: buffer -> VideoDecoder -> canvas ---------- */
+const player = {
+  dec: null, cfgId: -1, frames: [], shown: null, feedTs: Infinity, lastFedTs: -Infinity, awaiting: true, broken: false, target: 0,
+  makeDecoder() {
+    if (this.dec && this.dec.state !== 'closed') { try { this.dec.close(); } catch (e) {} }
+    this.dec = new VideoDecoder({ output: (f) => this.onFrame(f), error: (e) => { console.warn(e); this.broken = true; } });
+    this.cfgId = -1; this.broken = false;
+  },
+  onFrame(f) { this.frames.push(f); this.pick(); },
+  clearAll() { for (const f of this.frames) f.close(); this.frames = []; if (this.shown) { this.shown.close(); this.shown = null; } this.feedTs = Infinity; this.lastFedTs = -Infinity; this.awaiting = true; },
+  reset(t) {
+    for (const f of this.frames) f.close(); this.frames = [];
+    if (!this.dec || this.dec.state === 'closed' || this.broken) this.makeDecoder();
+    else { try { this.dec.reset(); } catch (e) { this.makeDecoder(); } this.cfgId = -1; }
+    const k = buf.keyAtOrBefore(t);
+    this.feedTs = k >= 0 ? buf.chunks[k].ts : Infinity; this.lastFedTs = -Infinity; this.awaiting = true;
+  },
+  update(t) {
+    const ch = buf.chunks; this.target = t; if (!ch.length) return;
+    const shownTs = this.shown ? this.shown.timestamp : null;
+    const back = !this.awaiting && shownTs !== null && t < shownTs - 500;
+    const far = this.lastFedTs > -Infinity && t - this.lastFedTs > 1.5e6;
+    const pruned = this.feedTs !== Infinity && this.feedTs < buf.start;
+    if (!this.dec || this.broken || back || far || pruned || this.feedTs === Infinity) this.reset(t);
+    const ahead = 250e3;
+    for (let guard = 0; guard < 16 && this.dec.decodeQueueSize < 6 && this.frames.length < 16; guard++) {
+      const i = buf.firstAtOrAfter(this.feedTs); if (i >= ch.length) break;
+      const c = ch[i]; if (c.ts > t + ahead) break;
+      this.feedTs = c.ts + 1;
+      if (this.cfgId !== c.cfg) {
+        const cfg = buf.cfgs.get(c.cfg);
+        if (!cfg || c.type !== 'key') continue;
+        try { this.dec.configure(cfg); this.cfgId = c.cfg; } catch (e) { this.broken = true; break; }
+      }
+      try { this.dec.decode(new EncodedVideoChunk({ type: c.type, timestamp: c.ts, data: c.data })); }
+      catch (e) { console.warn(e); this.broken = true; break; }
+      this.lastFedTs = c.ts;
+    }
+    this.pick();
+  },
+  pick() {
+    const fr = this.frames, t = this.target; let best = -1;
+    for (let i = 0; i < fr.length; i++) if (fr[i].timestamp <= t) best = i;
+    if (best < 0) return;
+    const f = fr[best];
+    for (let i = 0; i < best; i++) fr[i].close();
+    fr.splice(0, best + 1);
+    if (this.shown) this.shown.close();
+    this.shown = f; this.awaiting = false; draw();
+  },
+};
+
+function draw() {
+  const f = player.shown;
+  const r = canvas.getBoundingClientRect();
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const W = Math.max(1, Math.round(r.width * dpr)), H = Math.max(1, Math.round(r.height * dpr));
+  if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+  if (!f) return;
+  const fw = f.displayWidth, fh = f.displayHeight, s = Math.min(W / fw, H / fh);
+  const dw = fw * s, dh = fh * s;
+  try { ctx.drawImage(f, (W - dw) / 2, (H - dh) / 2, dw, dh); } catch (e) {}
+}
+
+/* ---------- control logic ---------- */
+function currentLiveTarget() { return nowUs() - S.delay * 1e6; }
+function enterReview(play) {
+  if (!S.running || !buf.chunks.length) return;
+  if (S.mode === 'live') {
+    S.mode = 'review';
+    S.reviewT = player.shown ? player.shown.timestamp : clamp(currentLiveTarget(), buf.start, buf.end);
+    S.speed = 1;
+  }
+  S.playing = play; render(true);
+}
+function toLive() { S.mode = 'live'; S.playing = true; S.speed = 1; render(true); }
+function togglePause() {
+  if (!S.running) return;
+  if (S.mode === 'live') enterReview(false);
+  else { S.playing = !S.playing; render(true); }
+}
+function step(dir) {
+  if (!S.running || !buf.chunks.length) return;
+  enterReview(false);
+  const ch = buf.chunks, cur = S.reviewT;
+  let i = dir > 0 ? buf.firstAtOrAfter(cur + 1) : buf.firstAtOrAfter(cur) - 1;
+  i = clamp(i, 0, ch.length - 1);
+  S.reviewT = ch[i].ts; render(true);
+}
+function setSpeed(s) {
+  if (S.mode === 'live') enterReview(true);
+  S.speed = s; S.playing = true; render(true);
+}
+function setDelay(d) {
+  S.delay = clamp(Math.round(d), 0, 60); store.set('delay', S.delay);
+  if (S.mode !== 'live') toLive(); else render(true);
+}
+function seekTo(frac) {
+  if (!buf.chunks.length) return;
+  enterReview(false);
+  S.reviewT = buf.start + clamp(frac, 0, 1) * (buf.end - buf.start); render(true);
+}
+
+/* ---------- main loop ---------- */
+let lastPn = performance.now(), lastUi = 0;
+function loop(pn) {
+  const dt = (pn - lastPn) * 1000; lastPn = pn;
+  if (S.running && buf.chunks.length) {
+    let t;
+    if (S.mode === 'live') {
+      t = currentLiveTarget();
+      if (t < buf.start) { setNote(`遅延映像を準備中… あと${Math.ceil((buf.start - t) / 1e6)}秒`); }
+      else { setNote(''); player.update(t); }
+    } else {
+      if (S.playing) { S.reviewT += dt * S.speed; if (S.reviewT >= buf.end) S.reviewT = buf.end; }
+      if (S.reviewT < buf.start) { S.reviewT = buf.start; }
+      setNote(''); player.update(S.reviewT);
+    }
+  }
+  if (pn - lastUi > 100) { lastUi = pn; render(false); }
+  requestAnimationFrame(loop);
+}
+
+/* ---------- UI ---------- */
+let noteText = null;
+function setNote(t) { if (t !== noteText) { noteText = t; $('#note').textContent = t; } }
+const ICON_PLAY = '<svg width="30" height="30" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15l13-7.5z"/></svg>';
+const ICON_PAUSE = '<svg width="30" height="30" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>';
+let lastPlayIcon = null;
+function fmt(n) { return n.toFixed(1); }
+function render(full) {
+  const review = S.mode === 'review';
+  if (full) {
+    app.classList.toggle('mode-full', S.layout === 'full');
+    app.classList.toggle('mode-split', S.layout === 'split');
+    app.classList.toggle('is-review', review);
+    $('#lyFull').setAttribute('aria-pressed', S.layout === 'full');
+    $('#lySplit').setAttribute('aria-pressed', S.layout === 'split');
+    $('#liveBar').hidden = review; $('#reviewBar').hidden = !review;
+    document.querySelectorAll('#presets .chip').forEach((b) => b.setAttribute('aria-pressed', +b.dataset.d === S.delay));
+    const di = $('#delay'); if (+di.value !== S.delay) di.value = S.delay;
+    const pct = (S.delay / 60) * 100;
+    di.style.background = `linear-gradient(to right, var(--amber) ${pct}%, var(--line) ${pct}%)`;
+    $('#delayOut').textContent = S.delay + '秒';
+    document.querySelectorAll('#speeds button').forEach((b) => b.setAttribute('aria-pressed', review && +b.dataset.s === S.speed));
+    $('#qualityBtn').textContent = `${S.res}p · ${effFps()}fps`;
+    $('#dim').hidden = !S.powerSave;
+    $('#seekMarkTxt').textContent = `遅延ライブ位置(−${S.delay}秒)`;
+    const icon = review && S.playing ? 'pause' : 'play';
+    if (icon !== lastPlayIcon) { lastPlayIcon = icon; $('#playBtn').innerHTML = icon === 'pause' ? ICON_PAUSE : ICON_PLAY; $('#playBtn').setAttribute('aria-label', icon === 'pause' ? '一時停止' : '再生'); }
+    syncSheet();
+  }
+  const pill = $('#pill'), big = $('#big');
+  const now = nowUs();
+  if (!review) {
+    pill.textContent = '遅延';
+    big.innerHTML = `${S.delay}<small>秒</small>`;
+    $('#delayTag').textContent = `遅延 ${S.delay}秒`;
+  } else {
+    pill.textContent = S.playing ? `再生中 ${S.speed}×` : '一時停止中';
+    const ago = Math.max(0, (now - S.reviewT) / 1e6);
+    big.innerHTML = `−${fmt(ago)}<small>秒前</small>`;
+    $('#delayTag').textContent = S.playing ? `見返し ${S.speed}×` : '一時停止';
+  }
+  const held = buf.chunks.length ? (buf.end - buf.start) / 1e6 : 0;
+  $('#recText').textContent = S.running ? `記録中 · ${Math.min(60, Math.round(held))}秒を保持` : '停止中';
+  if (review && buf.chunks.length) {
+    const span = Math.max(1, buf.end - buf.start), p = clamp((S.reviewT - buf.start) / span, 0, 1);
+    $('#seekFill').style.width = p * 100 + '%';
+    $('#seekThumb').style.left = p * 100 + '%';
+    const mp = clamp((now - S.delay * 1e6 - buf.start) / span, 0, 1);
+    $('#seekMark').style.left = mp * 100 + '%';
+    $('#seekStart').textContent = `−${Math.round(held)}秒`;
+    $('#seek').setAttribute('aria-valuenow', (-(now - S.reviewT) / 1e6).toFixed(1));
+  }
+}
+let toastTimer = null;
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, 3500); }
+
+/* ---------- camera / file sources ---------- */
+function supported() { return 'VideoEncoder' in window && 'VideoDecoder' in window && 'VideoFrame' in window && 'EncodedVideoChunk' in window; }
+function showErr(msg) { const e = $('#startErr'); e.textContent = msg; e.hidden = false; $('#start').hidden = false; }
+function fatal(e) { console.error(e); S.running = false; showErr('記録を開始できませんでした:' + (e && e.message ? e.message : e)); }
+function stopSource() {
+  rec.stop(); S.running = false;
+  const so = video.srcObject; if (so) so.getTracks().forEach((t) => t.stop());
+  video.srcObject = null;
+  if (S.fileUrl) { video.removeAttribute('src'); video.load(); URL.revokeObjectURL(S.fileUrl); S.fileUrl = null; }
+}
+function waitForDims() {
+  return new Promise((res, rej) => {
+    const t0 = performance.now();
+    (function chk() { if (video.videoWidth && video.readyState >= 2) return res(); if (performance.now() - t0 > 8000) return rej(new Error('映像が届きません')); setTimeout(chk, 50); })();
+  });
+}
+async function beginRecording() {
+  buf.clear(); player.clearAll();
+  await rec.start();
+  S.running = true; S.mode = 'live'; S.playing = true; S.speed = 1;
+  $('#start').hidden = true; $('#startErr').hidden = true;
+  render(true); draw(); keepAwake();
+  $('#hint').classList.remove('gone'); setTimeout(() => $('#hint').classList.add('gone'), 5000);
+}
+function cameraErrMsg(e) {
+  const n = e && e.name;
+  if (n === 'NotAllowedError' || n === 'SecurityError') return 'カメラの使用が許可されていません。ブラウザの設定でこのページのカメラを許可してから、もう一度お試しください。';
+  if (n === 'NotFoundError' || n === 'OverconstrainedError') return '使えるカメラが見つかりませんでした。';
+  if (n === 'NotReadableError') return 'カメラを別のアプリが使用中です。ほかのアプリを閉じてからお試しください。';
+  return 'カメラを開始できませんでした(' + (n || e) + ')。';
+}
+async function startCamera() {
+  $('#startErr').hidden = true;
+  if (!supported()) return showErr('このブラウザは遅延再生に必要な機能(WebCodecs)に対応していません。iPadOS 16.4以降のSafari、またはChromeで開いてください。');
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return showErr('このページではカメラを使えません。HTTPSで公開したページから開くか、「動画ファイルで試す」を使ってください。');
+  stopSource();
+  const big = S.res === 1080;
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: {
+      facingMode: { ideal: S.facing }, width: { ideal: big ? 1920 : 1280 }, height: { ideal: big ? 1080 : 720 }, frameRate: { ideal: effFps() } } });
+  } catch (e) { return showErr(cameraErrMsg(e)); }
+  video.srcObject = stream; S.source = 'camera';
+  try { await video.play(); } catch (e) {}
+  try { await waitForDims(); await beginRecording(); } catch (e) { fatal(e); }
+}
+async function startFile(file) {
+  $('#startErr').hidden = true;
+  if (!supported()) return showErr('このブラウザは遅延再生に必要な機能(WebCodecs)に対応していません。iPadOS 16.4以降のSafari、またはChromeで開いてください。');
+  stopSource();
+  S.fileUrl = URL.createObjectURL(file); S.source = 'file';
+  video.src = S.fileUrl; video.loop = true; video.muted = true;
+  try { await video.play(); } catch (e) {}
+  try { await waitForDims(); await beginRecording(); toast('動画ファイルをカメラ映像の代わりに使っています'); } catch (e) { fatal(e); }
+}
+async function restartSource(msg) {
+  if (!S.running && S.source == null) { render(true); return; }
+  if (S.source === 'camera') await startCamera();
+  else { try { await beginRecording(); } catch (e) { fatal(e); } }
+  if (msg) toast(msg);
+}
+let encErrCount = 0;
+function onEncError(e) {
+  console.warn(e); encErrCount++;
+  if (encErrCount > 3) return fatal(e);
+  setTimeout(() => { rec.start().then(() => toast('記録を再開しました')).catch(fatal); }, 300);
+}
+
+/* wake lock */
+let wakeLock = null;
+async function keepAwake() { try { if ('wakeLock' in navigator && document.visibilityState === 'visible' && !wakeLock) { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); } } catch (e) {} }
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S.running) keepAwake(); });
+
+/* auto adjust */
+setInterval(() => {
+  if (S.running && S.autoAdjust && effFps() === 60 && rec.total > 60 && rec.drops / rec.total > 0.25) {
+    S.fps = 30; restartSource('処理が追いつかないため30fpsに切り替えました');
+  }
+  rec.drops = 0; rec.total = 0;
+}, 4000);
+
+/* ---------- settings sheet ---------- */
+function syncSheet() {
+  document.querySelectorAll('#resSeg button').forEach((b) => b.setAttribute('aria-pressed', +b.dataset.v === S.res));
+  document.querySelectorAll('#fpsSeg button').forEach((b) => b.setAttribute('aria-pressed', +b.dataset.v === effFps()));
+  document.querySelectorAll('#camSeg button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.v === S.facing));
+  $('#autoSw').setAttribute('aria-checked', S.autoAdjust);
+  $('#powerSw').setAttribute('aria-checked', S.powerSave);
+}
+function openSheet() {
+  const held = buf.chunks.length ? ((buf.end - buf.start) / 1e6).toFixed(1) : '0';
+  $('#bufInfo').textContent = `直近60秒を保持し、古い映像から自動で破棄します。現在 ${held}秒・${(buf.bytes / 1048576).toFixed(1)}MB${rec.codec ? '(' + rec.w + '×' + rec.h + ' ' + rec.codec + ')' : ''}。`;
+  syncSheet(); $('#sheet').hidden = false; $('#sheetClose').focus();
+}
+$('#settingsBtn').onclick = openSheet; $('#qualityBtn').onclick = openSheet;
+$('#sheetClose').onclick = () => { $('#sheet').hidden = true; };
+$('#sheet').addEventListener('click', (e) => { if (e.target.id === 'sheet') $('#sheet').hidden = true; });
+$('#resSeg').onclick = (e) => { const b = e.target.closest('button'); if (!b || +b.dataset.v === S.res) return; S.res = +b.dataset.v; store.set('res', S.res); restartSource(`${S.res}pに切り替えました`); };
+$('#fpsSeg').onclick = (e) => { const b = e.target.closest('button'); if (!b) return; const v = +b.dataset.v; if (S.powerSave) { toast('省電力モード中は30fps固定です'); return; } if (v === S.fps) return; S.fps = v; store.set('fps', v); restartSource(`${v}fpsに切り替えました`); };
+$('#camSeg').onclick = (e) => { const b = e.target.closest('button'); if (!b || b.dataset.v === S.facing) return; S.facing = b.dataset.v; store.set('facing', S.facing); if (S.source === 'camera') restartSource(); else render(true); };
+$('#autoSw').onclick = () => { S.autoAdjust = !S.autoAdjust; store.set('autoAdjust', S.autoAdjust); render(true); };
+$('#powerSw').onclick = () => { const before = effFps(); S.powerSave = !S.powerSave; store.set('powerSave', S.powerSave); if (effFps() !== before && S.running) restartSource(S.powerSave ? '省電力モード:30fps固定にしました' : '省電力モードを解除しました'); else render(true); };
+$('#flipBtn').onclick = () => { S.facing = S.facing === 'user' ? 'environment' : 'user'; store.set('facing', S.facing); if (S.source === 'camera') restartSource(S.facing === 'user' ? '前面カメラ' : '背面カメラ'); };
+
+/* ---------- controls ---------- */
+$('#presets').onclick = (e) => { const b = e.target.closest('button'); if (b) setDelay(+b.dataset.d); };
+$('#delay').addEventListener('input', (e) => setDelay(+e.target.value));
+$('#pauseBtn').onclick = () => enterReview(false);
+$('#playBtn').onclick = () => { S.playing = !S.playing; render(true); };
+$('#backBtn').onclick = () => step(-1);
+$('#fwdBtn').onclick = () => step(1);
+$('#liveBtn').onclick = toLive;
+$('#speeds').onclick = (e) => { const b = e.target.closest('button'); if (b) setSpeed(+b.dataset.s); };
+$('#lyFull').onclick = () => { S.layout = 'full'; store.set('layout', 'full'); render(true); requestAnimationFrame(draw); };
+$('#lySplit').onclick = () => { S.layout = 'split'; store.set('layout', 'split'); render(true); requestAnimationFrame(draw); };
+$('#startCam').onclick = startCamera;
+$('#fileIn').addEventListener('change', (e) => { const f = e.target.files && e.target.files[0]; if (f) startFile(f); e.target.value = ''; });
+
+/* seek bar drag */
+const seekEl = $('#seek');
+function seekFromEvent(e) { const r = seekEl.getBoundingClientRect(); seekTo((e.clientX - r.left) / r.width); }
+seekEl.addEventListener('pointerdown', (e) => { seekEl.setPointerCapture(e.pointerId); seekFromEvent(e); });
+seekEl.addEventListener('pointermove', (e) => { if (seekEl.hasPointerCapture(e.pointerId)) seekFromEvent(e); });
+seekEl.addEventListener('keydown', (e) => { if (e.key === 'ArrowLeft') { step(-1); e.preventDefault(); } if (e.key === 'ArrowRight') { step(1); e.preventDefault(); } });
+
+/* stage: tap = pause/play, horizontal swipe = frame step */
+const stage = $('#stage'); let sw = null;
+stage.addEventListener('pointerdown', (e) => { sw = { x: e.clientX, y: e.clientY, t: performance.now(), steps: 0, moved: false }; stage.setPointerCapture(e.pointerId); });
+stage.addEventListener('pointermove', (e) => {
+  if (!sw) return; const dx = e.clientX - sw.x;
+  if (Math.abs(dx) > 12 || Math.abs(e.clientY - sw.y) > 12) sw.moved = true;
+  if (S.mode !== 'review' && Math.abs(dx) > 40) enterReview(false);
+  if (S.mode === 'review') { const want = Math.trunc(dx / 22); while (sw.steps < want) { sw.steps++; step(1); } while (sw.steps > want) { sw.steps--; step(-1); } }
+});
+stage.addEventListener('pointerup', () => { if (sw && !sw.moved && performance.now() - sw.t < 500) togglePause(); sw = null; });
+stage.addEventListener('pointercancel', () => { sw = null; });
+
+document.addEventListener('keydown', (e) => {
+  if (e.target.closest && e.target.closest('input, #sheet')) return;
+  if (e.key === ' ') { togglePause(); e.preventDefault(); }
+  else if (e.key === 'ArrowRight') step(1);
+  else if (e.key === 'ArrowLeft') step(-1);
+  else if (e.key === 'l' || e.key === 'L') toLive();
+  else if (e.key === 'Escape') $('#sheet').hidden = true;
+});
+window.addEventListener('resize', () => requestAnimationFrame(draw));
+if (window.ResizeObserver) new ResizeObserver(() => draw()).observe(canvas);
+
+window.__dcam = { S, buf, player, rec };
+render(true); draw();
+requestAnimationFrame(loop);
+})();
+</script>
